@@ -94,3 +94,78 @@ def test_m1_shape_size_and_reload(tmp_path):
     m1.save(tmp_path / "m1.keras")
     again = keras.models.load_model(tmp_path / "m1.keras")
     np.testing.assert_allclose(again.predict(x, verbose=0), m1.predict(x, verbose=0), rtol=1e-5)
+
+
+def test_streaming_extractor_matches_batch():  # SW-05 / PRE-07
+    from types import SimpleNamespace
+    from tsl.landmarks import FrameExtractor, extract_frames
+
+    class StubHolistic:
+        def __init__(self):
+            self.closed = False
+
+        def process(self, rgb):
+            v = float(rgb.mean()) / 255.0
+            hand = SimpleNamespace(landmark=[SimpleNamespace(x=v, y=0.4, z=0.0) for _ in range(21)])
+            pose = SimpleNamespace(landmark=[
+                SimpleNamespace(x=0.6 if i == 11 else (0.4 if i == 12 else v), y=0.4, z=0.0, visibility=1.0)
+                for i in range(33)
+            ])
+            return SimpleNamespace(left_hand_landmarks=hand if v > 0.2 else None,
+                                   right_hand_landmarks=None, pose_landmarks=pose)
+
+        def close(self):
+            self.closed = True
+
+    rng = np.random.default_rng(7)
+    frames = [rng.integers(0, 255, size=(64, 80, 3), dtype=np.uint8) for _ in range(12)]
+    batch_raw = extract_frames(frames, holistic=StubHolistic())
+
+    stub = StubHolistic()
+    with FrameExtractor(holistic=stub) as ext:
+        statuses = [ext.process(f) for f in frames]
+        stream_raw = ext.finish()
+
+    assert stub.closed and len(ext.frame_ms) == 12 and statuses[-1]["n_frames"] == 12
+    for key in ("left_hand", "right_hand", "pose", "image_size"):
+        np.testing.assert_allclose(stream_raw[key], batch_raw[key], equal_nan=True)
+
+
+def test_diagnostics_timeline_and_kinematics():
+    from tsl.diagnostics import analyze_clip
+
+    raw = fake_raw(F=24, size=(640, 480), hands=True)
+    raw["left_hand"][5:9] = np.nan  # simulate O5 dropped-hand span
+    raw["pose"][:, [13, 14], 1] = 0.6  # both elbows y
+    raw["pose"][:, [15, 16], 1] = 0.7  # rest pose by default (wrists below elbows)
+    raw["pose"][4:20, 15, 1] = 0.35    # active gesture frames 4..19 (left wrist above elbow)
+
+    labels = ["selam", "yardim", "hastane", "tamam"]
+
+    class StubModel:
+        def predict(self, batch, verbose=0):
+            # Deterministic softmax from batch mean per feature slice
+            logits = np.stack([
+                batch[:, :, 0].mean(1) + 1.2,
+                batch[:, :, 1].mean(1) + 0.4,
+                batch[:, :, -2].mean(1),
+                np.zeros(len(batch), dtype=np.float32),
+            ], axis=1)
+            e = np.exp(logits - logits.max(axis=1, keepdims=True))
+            return (e / e.sum(axis=1, keepdims=True)).astype(np.float32)
+
+    out = analyze_clip(raw, StubModel(), labels, seq_len=48, duration_s=1.8, frame_ms=[12.0] * 24, n_slices=8)
+    assert out["predicted"] in labels and 0.0 <= out["confidence"] <= 1.0
+    # Final timeline slice must match full-clip predicted probabilities exactly
+    final_slice = out["timeline"]["matrix"][-1]
+    full_by_idx = {p["index"]: p["prob"] for p in out["probabilities"]}
+    for idx, prob in enumerate(final_slice):
+        assert abs(prob - full_by_idx[idx]) <= 1e-4
+
+    kin = out["kinematics"]
+    assert kin["tracking"]["left_drop_frames"] == 4
+    assert kin["tracking"]["right_drop_frames"] == 24
+    assert kin["activity"]["lead_idle_frames"] == 4 and kin["activity"]["trail_idle_frames"] == 4
+    # Absent right hand must never produce fake (0, 0) wrist-trail coordinates
+    assert all(pt is None for pt in kin["skeleton"]["right_wrist_trail"])
+    assert out["latency"]["mediapipe"]["n_frames"] == 24
