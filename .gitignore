@@ -111,3 +111,12 @@ isolated sign language/
 # --- Signed proposal / Gantt (contain personal contact data) ---
 EE4297_Project_Proposal_*.docx
 Gantt_Chart_*.xlsx
+
+# --- Localhost Studio UI & generated OS launcher bundles ---
+node_modules/
+ui/node_modules/
+launchers/
+assets/icon/*.png
+assets/icon/*.ico
+assets/icon/*.icns
+*.tsbuildinfo

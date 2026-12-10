@@ -69,3 +69,25 @@ python scripts/show_sign.py                      # watch reference clips first (
 python -m tsl.realtime --run outputs/runs_demo/<run> --camera 1 --eval --signer jacques --condition bright --reps 2
 python scripts/live_report.py outputs/live/<session> [more sessions]   # accuracy, F1, confusion, latency
 ```
+
+## Localhost Web Studio & Desktop App Icon
+
+Launch the browser-based recognition, diagnostics timeline, reference sign player, and controlled evaluation studio (`http://127.0.0.1:8420`):
+
+```bash
+pip install fastapi "uvicorn[standard]"   # optional: falls back to Python stdlib HTTP if omitted
+python -m tsl.server                      # auto-loads outputs/runs_demo/ (or sandbox mode if no runs exist)
+```
+
+Generate and install a clickable desktop / app-menu icon (`TID Studio.app` on macOS, `.desktop` on Linux, windowless `.lnk` on Windows):
+
+```bash
+python scripts/install_launcher.py --desktop
+```
+
+`ui/dist/` is pre-built, so Node.js is not required to run the studio. To edit and rebuild the React + TypeScript frontend:
+
+```bash
+npm --prefix ui install
+npm --prefix ui run build
+```

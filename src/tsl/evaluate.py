@@ -1,7 +1,38 @@
 """Metrics (EVAL-02). Used for validation during development; the test split is
 evaluated once per frozen configuration in Phase 4 (EVAL-03)."""
 import numpy as np
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_recall_fscore_support
+
+try:
+    from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_recall_fscore_support
+except ImportError:  # pragma: no cover - pure-NumPy fallback when scikit-learn is absent
+    def accuracy_score(y_true, y_pred):
+        yt, yp = np.asarray(y_true), np.asarray(y_pred)
+        return float((yt == yp).mean()) if len(yt) else 0.0
+
+    def confusion_matrix(y_true, y_pred, labels):
+        n = len(labels)
+        idx = {lbl: i for i, lbl in enumerate(labels)}
+        cm = np.zeros((n, n), dtype=np.int64)
+        for yt, yp in zip(y_true, y_pred):
+            i, j = idx.get(int(yt)), idx.get(int(yp))
+            if i is not None and j is not None:
+                cm[i, j] += 1
+        return cm
+
+    def precision_recall_fscore_support(y_true, y_pred, labels, zero_division=0):
+        cm = confusion_matrix(y_true, y_pred, labels=labels)
+        tp = np.diag(cm).astype(np.float64)
+        fp = cm.sum(axis=0) - tp
+        fn = cm.sum(axis=1) - tp
+        sup = cm.sum(axis=1)
+        p = np.where(tp + fp > 0, tp / np.maximum(tp + fp, 1.0), float(zero_division))
+        r = np.where(tp + fn > 0, tp / np.maximum(tp + fn, 1.0), float(zero_division))
+        f = np.where(p + r > 0, 2 * p * r / np.maximum(p + r, 1e-12), float(zero_division))
+        return p, r, f, sup
+
+    def f1_score(y_true, y_pred, labels, average="macro", zero_division=0):
+        _, _, f, _ = precision_recall_fscore_support(y_true, y_pred, labels=labels, zero_division=zero_division)
+        return float(f.mean()) if len(f) else 0.0
 
 
 def compute_metrics(y_true, y_pred, label_names):

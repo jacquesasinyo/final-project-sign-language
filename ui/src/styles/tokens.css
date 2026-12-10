@@ -1,0 +1,80 @@
+:root {
+  /* Pantone Neutrals & Soft Bases */
+  --cloud-dancer: #f0efea;       /* Pantone 11-4201 Cloud Dancer — 80% Canvas */
+  --surface-elevated: #faf9f6;   /* Crisp warm flat card surface */
+  --surface-inset: #e6e4dd;      /* Segmented control & meter tracks */
+  --surface-hover: #eceae3;
+
+  --ultimate-gray: #939597;      /* Pantone 17-5104 Ultimate Gray */
+  --border-hairline: #d6d4cc;    /* Sharp 1px structural divider */
+  --border-strong: #bcb9af;
+
+  /* Ink Hierarchy */
+  --ink-primary: #1b1d1f;
+  --ink-secondary: #55585c;
+  --ink-muted: #7a7d80;
+
+  /* Pantone Grounded & Warm Primary */
+  --mocha-mousse: #a47864;       /* Pantone 17-1230 Mocha Mousse */
+  --mocha-deep: #875e4c;
+  --mocha-soft: rgba(164, 120, 100, 0.13);
+  --mocha-border: rgba(164, 120, 100, 0.36);
+
+  /* Pantone Fresh & Approachable Signal Accent */
+  --aqua-splash: #87ced2;        /* Pantone 14-4812 Aqua Splash */
+  --aqua-deep: #2b757a;
+  --aqua-ink: #112628;           /* High-contrast ink on Aqua fills */
+  --aqua-soft: rgba(135, 206, 210, 0.22);
+  --aqua-border: rgba(58, 146, 152, 0.42);
+
+  /* Pantone High-Impact Callouts */
+  --viva-magenta: #bb2649;       /* Pantone 18-1750 Viva Magenta — REC tally & O5 drops */
+  --magenta-soft: rgba(187, 38, 73, 0.11);
+  --magenta-border: rgba(187, 38, 73, 0.36);
+
+  --illuminating: #f5df4d;       /* Pantone 13-0647 Illuminating — strictly soft warnings */
+  --illuminating-soft: rgba(245, 223, 77, 0.24);
+  --illuminating-ink: #473d05;
+  --illuminating-border: rgba(189, 165, 19, 0.45);
+
+  /* Sharp Libadwaita Geometry & Typography */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+
+  --header-height: 48px;
+  --font-sans: "Inter", "Cantarell", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--cloud-dancer);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+select,
+input {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

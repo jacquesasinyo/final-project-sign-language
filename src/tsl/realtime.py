@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 
 from tsl.features import ClipFailed, clip_features
-from tsl.landmarks import extract_frames, read_video
+from tsl.landmarks import FrameExtractor, extract_frames, read_video
 from tsl.utils import load_config
 
 
@@ -37,14 +37,20 @@ def load_run(run_dir):
     return keras.models.load_model(run_dir / "model.keras"), meta["label_names"], meta["config"]["seq_len"]
 
 
-def predict_frames(frames, model, seq_len):
-    """Shared prediction path. Returns (probs, features, raw) or raises ClipFailed / ValueError."""
-    raw = extract_frames(frames)
+def predict_raw(raw, model, seq_len):
+    """Shared prediction step from extracted raw landmarks. Returns (probs, features) or raises ClipFailed / ValueError."""
     no_hands = np.isnan(raw["left_hand"]).all() and np.isnan(raw["right_hand"]).all()
     if no_hands:
         raise ValueError("no hand detected")
     feats = clip_features(raw, seq_len)
     probs = model.predict(feats[None], verbose=0)[0]
+    return probs, feats
+
+
+def predict_frames(frames, model, seq_len):
+    """Shared prediction path. Returns (probs, features, raw) or raises ClipFailed / ValueError."""
+    raw = extract_frames(frames)
+    probs, feats = predict_raw(raw, model, seq_len)
     return probs, feats, raw
 
 
@@ -130,15 +136,20 @@ def check_hands(cfg):
 def live(cfg, model, labels, seq_len, flip_input):
     d = cfg["demo"]
     cap = open_camera(d["camera_index"])
-    recording, frames, t_start, message = False, [], 0.0, "Press Space to record a sign"
+    recording, extractor, t_start, message = False, None, 0.0, "Press Space to record a sign"
 
     def finish():
+        nonlocal extractor
+        ext, extractor = extractor, None
         dur = time.monotonic() - t_start
         if dur < d["min_seconds"]:
+            if ext is not None:
+                ext.close()
             return f"Too short ({dur:.1f}s < {d['min_seconds']}s), try again"
         t0 = time.perf_counter()
         try:
-            probs, _, _ = predict_frames(frames, model, seq_len)
+            raw = ext.finish()
+            probs, _ = predict_raw(raw, model, seq_len)
         except (ValueError, ClipFailed) as e:
             return f"No prediction: {e}"
         delay = time.perf_counter() - t0
@@ -147,38 +158,42 @@ def live(cfg, model, labels, seq_len, flip_input):
             return f"uncertain / no prediction ({probs[i]:.2f})  [{delay:.2f}s]"
         return f"{labels[i]}  ({probs[i]:.2f})  [{delay:.2f}s]"
 
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            print("Camera stopped delivering frames (disconnected?); exiting.")
-            break
-        if recording:
-            frames.append(cv2.flip(frame, 1) if flip_input else frame)
-            if time.monotonic() - t_start >= d["max_seconds"]:  # RT-02 auto-stop
-                recording = False
-                message = finish()
-        view = cv2.flip(frame, 1)
-        if recording:
-            cv2.circle(view, (view.shape[1] - 30, 30), 12, (0, 0, 255), -1)
-            put(view, f"REC {time.monotonic() - t_start:.1f}s", 30, (0, 0, 255))
-        else:
-            put(view, message, 30)
-        put(view, "Space: record  q: quit", view.shape[0] - 15)
-        cv2.imshow("TID demo", view)
-        k = cv2.waitKey(1) & 0xFF
-        if k == ord("q"):
-            break
-        if k == ord(" "):
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                print("Camera stopped delivering frames (disconnected?); exiting.")
+                break
             if recording:
-                recording = False
-                message = "Processing..."
-                cv2.imshow("TID demo", view)
-                cv2.waitKey(1)
-                message = finish()
+                extractor.process(cv2.flip(frame, 1) if flip_input else frame)
+                if time.monotonic() - t_start >= d["max_seconds"]:  # RT-02 auto-stop
+                    recording = False
+                    message = finish()
+            view = cv2.flip(frame, 1)
+            if recording:
+                cv2.circle(view, (view.shape[1] - 30, 30), 12, (0, 0, 255), -1)
+                put(view, f"REC {time.monotonic() - t_start:.1f}s", 30, (0, 0, 255))
             else:
-                recording, frames, t_start = True, [], time.monotonic()
-    cap.release()
-    cv2.destroyAllWindows()
+                put(view, message, 30)
+            put(view, "Space: record  q: quit", view.shape[0] - 15)
+            cv2.imshow("TID demo", view)
+            k = cv2.waitKey(1) & 0xFF
+            if k == ord("q"):
+                break
+            if k == ord(" "):
+                if recording:
+                    recording = False
+                    message = "Processing..."
+                    cv2.imshow("TID demo", view)
+                    cv2.waitKey(1)
+                    message = finish()
+                else:
+                    recording, extractor, t_start = True, FrameExtractor(), time.monotonic()
+    finally:
+        if extractor is not None:
+            extractor.close()
+        cap.release()
+        cv2.destroyAllWindows()
 
 
 TRIAL_FIELDS = ["trial", "target", "predicted", "correct", "confidence", "top3", "status", "latency_s",
@@ -188,9 +203,11 @@ TRIAL_FIELDS = ["trial", "target", "predicted", "correct", "confidence", "top3",
 def live_eval(cfg, model, labels, seq_len, flip_input, run_dir, signer, condition, reps, seed):
     """Logged webcam evaluation (spec LIVE-01..05): prompts each sign `reps` times in a seeded random order.
 
-    Every attempt is appended to outputs/live/<session>/trials.csv as soon as it happens, and its raw
-    landmarks are saved, so any model can be re-scored later. Too-short recordings are logged but the same
-    sign is prompted again; a recording with no hand detected counts as a failed trial.
+    Frames are streamed through `FrameExtractor` during recording (RT-01 / O3), so `latency_s` measures
+    the post-stop delay (normalisation + resampling + model forward pass). Every attempt is appended to
+    outputs/live/<session>/trials.csv as soon as it happens, and its raw landmarks are saved, so any model
+    can be re-scored later. Too-short recordings are logged but the same sign is prompted again; a recording
+    with no hand detected counts as a failed trial.
     """
     import csv
     import random
@@ -214,26 +231,30 @@ def live_eval(cfg, model, labels, seq_len, flip_input, run_dir, signer, conditio
     print(f"Session: {session}  ({len(plan)} trials)")
 
     cap = open_camera(d["camera_index"])
-    i, attempt, recording, frames, t_start = 0, 0, False, [], 0.0
+    i, attempt, recording, extractor, t_start = 0, 0, False, None, 0.0
     feedback = ""
 
     def finish(t_stop):
-        nonlocal i, attempt, feedback
+        nonlocal i, attempt, feedback, extractor
+        ext, extractor = extractor, None
         attempt += 1
         target, dur = plan[i], t_stop - t_start
+        n_frames = len(ext.left) if ext is not None else 0
         row = dict(trial=i + 1, target=target, predicted="", correct=0, confidence="", top3="", status="ok",
-                   latency_s="", duration_s=round(dur, 3), n_frames=len(frames),
+                   latency_s="", duration_s=round(dur, 3), n_frames=n_frames,
                    timestamp=datetime.now().isoformat(timespec="seconds"))
         if dur < d["min_seconds"]:
+            if ext is not None:
+                ext.close()
             row["status"] = "too_short"
             feedback = f"Too short ({dur:.1f}s) - sign '{target}' again"
         else:
             try:
-                raw = extract_frames(frames)
+                raw = ext.finish()
                 if np.isnan(raw["left_hand"]).all() and np.isnan(raw["right_hand"]).all():
                     raise ValueError("no hand detected")
                 np.savez_compressed(session / "landmarks" / f"trial{i + 1:03d}_a{attempt}.npz", **raw)
-                probs = model.predict(clip_features(raw, seq_len)[None], verbose=0)[0]
+                probs, _ = predict_raw(raw, model, seq_len)
                 top = np.argsort(probs)[::-1][:3]
                 row.update(predicted=labels[top[0]], correct=int(labels[top[0]] == target),
                            confidence=round(float(probs[top[0]]), 4),
@@ -249,41 +270,45 @@ def live_eval(cfg, model, labels, seq_len, flip_input, run_dir, signer, conditio
         log.flush()
 
     t_stop_perf = 0.0
-    while i < len(plan):
-        ok, frame = cap.read()
-        if not ok:
-            print("Camera stopped delivering frames (disconnected?); session saved so far.")
-            break
-        if recording:
-            frames.append(cv2.flip(frame, 1) if flip_input else frame)
-            if time.monotonic() - t_start >= d["max_seconds"]:  # RT-02 auto-stop
-                recording, t_stop_perf = False, time.perf_counter()
-                finish(time.monotonic())
-                continue
-        view = cv2.flip(frame, 1)
-        put(view, f"Trial {i + 1}/{len(plan)}   SIGN: {plan[i] if i < len(plan) else ''}", 30, (0, 255, 255))
-        if recording:
-            cv2.circle(view, (view.shape[1] - 30, 30), 12, (0, 0, 255), -1)
-            put(view, f"REC {time.monotonic() - t_start:.1f}s", 60, (0, 0, 255))
-        else:
-            put(view, feedback or "Space: start recording", 60)
-        put(view, f"{signer} / {condition}   Space: record   q: stop session", view.shape[0] - 15)
-        cv2.imshow("TID live evaluation", view)
-        k = cv2.waitKey(1) & 0xFF
-        if k == ord("q"):
-            break
-        if k == ord(" "):
+    try:
+        while i < len(plan):
+            ok, frame = cap.read()
+            if not ok:
+                print("Camera stopped delivering frames (disconnected?); session saved so far.")
+                break
             if recording:
-                recording, t_stop_perf = False, time.perf_counter()
-                put(view, "Processing...", 90)
-                cv2.imshow("TID live evaluation", view)
-                cv2.waitKey(1)
-                finish(time.monotonic())
+                extractor.process(cv2.flip(frame, 1) if flip_input else frame)
+                if time.monotonic() - t_start >= d["max_seconds"]:  # RT-02 auto-stop
+                    recording, t_stop_perf = False, time.perf_counter()
+                    finish(time.monotonic())
+                    continue
+            view = cv2.flip(frame, 1)
+            put(view, f"Trial {i + 1}/{len(plan)}   SIGN: {plan[i] if i < len(plan) else ''}", 30, (0, 255, 255))
+            if recording:
+                cv2.circle(view, (view.shape[1] - 30, 30), 12, (0, 0, 255), -1)
+                put(view, f"REC {time.monotonic() - t_start:.1f}s", 60, (0, 0, 255))
             else:
-                recording, frames, t_start = True, [], time.monotonic()
-    cap.release()
-    cv2.destroyAllWindows()
-    log.close()
+                put(view, feedback or "Space: start recording", 60)
+            put(view, f"{signer} / {condition}   Space: record   q: stop session", view.shape[0] - 15)
+            cv2.imshow("TID live evaluation", view)
+            k = cv2.waitKey(1) & 0xFF
+            if k == ord("q"):
+                break
+            if k == ord(" "):
+                if recording:
+                    recording, t_stop_perf = False, time.perf_counter()
+                    put(view, "Processing...", 90)
+                    cv2.imshow("TID live evaluation", view)
+                    cv2.waitKey(1)
+                    finish(time.monotonic())
+                else:
+                    recording, extractor, t_start = True, FrameExtractor(), time.monotonic()
+    finally:
+        if extractor is not None:
+            extractor.close()
+        cap.release()
+        cv2.destroyAllWindows()
+        log.close()
     print(f"Saved {i}/{len(plan)} trials to {session}. Report: python scripts/live_report.py {session}")
 
 
