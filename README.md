@@ -91,3 +91,18 @@ python scripts/install_launcher.py --desktop
 npm --prefix ui install
 npm --prefix ui run build
 ```
+
+## Latency, robustness and the one-time test evaluation (O1–O3, O5)
+
+```bash
+python scripts/latency_benchmark.py --run outputs/runs_demo/<m0 run> outputs/runs_demo/<m1 run>   # EVAL-07 -> outputs/latency/
+python scripts/robustness.py --run outputs/runs/<run> [more runs]             # ROB-01 on validation -> outputs/robustness/
+python -m tsl.train --model m1 --subset full --seed 0 --hand-dropout 0.2      # mitigation: hand-dropout augmentation (D-17)
+# after the design freeze only (D-18); the script refuses to evaluate a run twice:
+python scripts/evaluate_test.py --name benchmark --run outputs/runs/<m0 s0..s2> outputs/runs/<m1 s0..s2>
+python scripts/robustness.py --split test --run outputs/runs/<run>
+```
+
+Final webcam blocks (D-16): in TİD Studio choose Evaluate → Session → "Final block 1–4" (30 trials each), or
+`python -m tsl.realtime --config configs/demo.yaml --run <frozen run> --eval --signer <name> --condition <c> --reps 1 --extras 9 --block <k>`.
+Results against the targets: `docs/results_verification.md`; previous work: `docs/previous_project.md/comparison.md`.

@@ -4,3 +4,5 @@ base: configs/default.yaml
 classes_file: configs/demo_classes.yaml
 manifest_path: outputs/manifest_demo.csv
 runs_dir: outputs/runs_demo
+# D-18 design freeze: the only model allowed for the final O4 blocks (D-16)
+frozen_run: outputs/runs_demo/20261214-170754_m0_full_s0_hd20

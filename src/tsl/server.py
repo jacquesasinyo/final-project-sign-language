@@ -40,6 +40,7 @@ from tsl.diagnostics import analyze_clip
 from tsl.evaluate import live_summary
 from tsl.features import N_FEATURES, ClipFailed, clip_features
 from tsl.landmarks import FrameExtractor, read_video
+from tsl.realtime import eval_plan
 from tsl.utils import load_classes, load_config
 
 try:
@@ -114,6 +115,41 @@ class SandboxM1Model:
         logits = logits - logits.max(axis=1, keepdims=True)
         e = np.exp(logits)
         return (e / e.sum(axis=1, keepdims=True)).astype(np.float32)
+
+
+_TRANSCODE_LOCK = threading.Lock()
+
+
+def browser_playable(video, cache_dir):
+    """AUTSL clips are MPEG-4 Part 2 (fourcc FMP4), which browsers cannot play in <video>. Re-encode once to
+    H.264 with OpenCV (no extra dependency) and cache the copy; fall back to the original file on failure."""
+    if cv2 is None:
+        return Path(video)
+    out = Path(cache_dir) / f"{Path(video).stem}.mp4"
+    with _TRANSCODE_LOCK:
+        if out.exists():
+            return out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp.mp4")
+        cap = cv2.VideoCapture(str(video))
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        writer = cv2.VideoWriter(str(tmp), cv2.VideoWriter_fourcc(*"avc1"), fps, size)
+        n = 0
+        if writer.isOpened():
+            while True:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                writer.write(frame)
+                n += 1
+        writer.release()
+        cap.release()
+        if n == 0 or not tmp.exists() or tmp.stat().st_size == 0:
+            tmp.unlink(missing_ok=True)
+            return Path(video)  # H.264 encoder unavailable on this machine: serve the original
+        tmp.replace(out)
+        return out
 
 
 def generate_sandbox_raw_clip(duration_s, class_index, n_classes, fps=30, seed=None):
@@ -665,18 +701,29 @@ class StudioEngine:
 
     # --- Controlled Evaluation (LIVE-01..05 / O4) ---
 
-    def start_eval_session(self, signer, condition, reps=1, seed=0):
+    def start_eval_session(self, signer, condition, reps=1, seed=0, extras=0, block=None):
         signer = str(signer or "").strip()
         condition = str(condition or "").strip()
         if not signer or not condition:
             raise ValueError("Both signer and condition are required")
-        reps = max(1, int(reps))
+        reps = max(0 if int(extras or 0) > 0 else 1, int(reps))  # reps 0 + extras = only a block's extras (D-16)
         seed = int(seed)
 
         with self._lock:
+            if block:  # a final O4 block (D-16): only the frozen, real pipeline may be logged
+                frozen = self.cfg.get("frozen_run")
+                run_id = (self.active_run_meta or {}).get("id")
+                problems = [msg for bad, msg in (
+                    (self.mode != "live", f"mode is '{self.mode}', not 'live' (no camera/MediaPipe or no trained model)"),
+                    (not frozen or Path(str(run_id)).name != Path(frozen).name,
+                     f"loaded model is '{run_id}', not the frozen run '{frozen}'"),
+                    (self.camera_source != "opencv", "camera source must be 'opencv' (Python camera), not the browser"),
+                    (not self.flip_input, "Flip Input must be ON (D-08)"),
+                ) if bad]
+                if problems:
+                    raise ValueError("Cannot start a final block: " + "; ".join(problems))
             labels = list(self.label_names)
-            plan = [w for w in labels for _ in range(reps)]
-            random.Random(seed).shuffle(plan)
+            plan = eval_plan(labels, reps, int(extras or 0), int(block) if block else None, seed)  # D-16
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             rel_dir = Path("outputs/live") / f"{stamp}_{signer}_{condition}"
             session_dir = self.repo_root / rel_dir
@@ -690,6 +737,8 @@ class StudioEngine:
                 condition=condition,
                 reps=reps,
                 seed=seed,
+                extras=int(extras or 0),
+                block=block,
                 flip_input=self.flip_input,
                 camera_index=self.camera_index,
                 min_seconds=self.min_seconds,
@@ -887,7 +936,7 @@ class StudioEngine:
     def resolve_sign_video(self, word, index):
         clips = self._pick_reference_clips(word, limit=max(4, index + 1))
         if 0 <= index < len(clips):
-            return clips[index]["_file"]
+            return browser_playable(clips[index]["_file"], self.repo_root / "outputs" / "reference_h264")
         return None
 
     def check_video_consistency(self, rel_video_path):
@@ -1076,6 +1125,8 @@ def create_fastapi_app(engine: StudioEngine):
                 condition=body.get("condition"),
                 reps=body.get("reps", 1),
                 seed=body.get("seed", 0),
+                extras=body.get("extras", 0),
+                block=body.get("block"),
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))

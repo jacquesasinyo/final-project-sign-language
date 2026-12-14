@@ -23,6 +23,7 @@ from pathlib import Path
 import keras
 import numpy as np
 
+from tsl.augment import hand_dropout
 from tsl.data import load_split
 from tsl.evaluate import compute_metrics, macro_f1, most_confused
 from tsl.features import N_FEATURES
@@ -54,6 +55,28 @@ class BestOnValF1(keras.callbacks.Callback):
         self.model.set_weights(self.best_weights)
 
 
+class HandDropoutData(keras.utils.PyDataset):
+    """Training batches with fresh hand-dropout augmentation every epoch (PRE-06, ROB-02); seeded, training only."""
+
+    def __init__(self, X, y, batch_size, p, seed):
+        super().__init__()
+        self.X, self.y, self.batch_size, self.p = X, y, batch_size, p
+        self.rng = np.random.default_rng(seed)
+        self.on_epoch_end()
+
+    def __len__(self):
+        return int(np.ceil(len(self.X) / self.batch_size))
+
+    def __getitem__(self, i):
+        sl = slice(i * self.batch_size, (i + 1) * self.batch_size)
+        return self.X_epoch[sl], self.y_epoch[sl]
+
+    def on_epoch_end(self):
+        order = self.rng.permutation(len(self.X))
+        self.X_epoch = hand_dropout(self.X[order], self.p, self.rng)
+        self.y_epoch = self.y[order]
+
+
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -76,6 +99,8 @@ def main():
     ap.add_argument("--lr", type=float, help="learning rate (overrides train.learning_rate)")
     ap.add_argument("--hidden", type=int, help="M1 GRU units per direction (default 64)")
     ap.add_argument("--dropout", type=float, help="M1 dropout (default 0.3)")
+    ap.add_argument("--hand-dropout", type=float,
+                    help="hand-dropout augmentation probability per hand and frame (default train.hand_dropout or 0)")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -97,9 +122,15 @@ def main():
     model.compile(optimizer=keras.optimizers.Adam(tc["learning_rate"]),
                   loss="sparse_categorical_crossentropy", metrics=["accuracy"])  # MOD-04
     best = BestOnValF1(X_va, y_va, len(class_ids), tc["patience"])
+    hand_p = args.hand_dropout if args.hand_dropout is not None else tc.get("hand_dropout", 0.0)
     t0 = time.time()
-    hist = model.fit(X_tr, y_tr, validation_data=(X_va, y_va), epochs=tc["max_epochs"],
-                     batch_size=tc["batch_size"], callbacks=[best], verbose=2)
+    if hand_p > 0:
+        train_data = HandDropoutData(X_tr, y_tr, tc["batch_size"], hand_p, args.seed)
+        hist = model.fit(train_data, validation_data=(X_va, y_va), epochs=tc["max_epochs"],
+                         callbacks=[best], verbose=2)
+    else:  # unchanged path of all earlier runs
+        hist = model.fit(X_tr, y_tr, validation_data=(X_va, y_va), epochs=tc["max_epochs"],
+                         batch_size=tc["batch_size"], callbacks=[best], verbose=2)
     train_s = time.time() - t0
 
     pred = model.predict(X_va, verbose=0).argmax(1)
@@ -109,11 +140,13 @@ def main():
                    most_confused=most_confused(metrics["confusion_matrix"], label_names))
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    out = Path(cfg["runs_dir"]) / f"{stamp}_{args.model}_{args.subset}_s{args.seed}"
+    tag = f"_hd{round(hand_p * 100)}" if hand_p > 0 else ""
+    out = Path(cfg["runs_dir"]) / f"{stamp}_{args.model}_{args.subset}_s{args.seed}{tag}"
     out.mkdir(parents=True)
     model.save(out / "model.keras")
     (out / "config.json").write_text(json.dumps(dict(
         config=cfg, model=args.model, hyperparameters=dict(hp, learning_rate=tc["learning_rate"]),
+        augmentation=dict(hand_dropout=hand_p),
         subset=args.subset, seed=args.seed,
         class_ids=class_ids, label_names=label_names, split="official AUTSL train/val",
         skipped=dict(train=skip_tr, val=skip_va)), indent=2, ensure_ascii=False))

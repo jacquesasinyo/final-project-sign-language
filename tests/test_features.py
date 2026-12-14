@@ -169,3 +169,64 @@ def test_diagnostics_timeline_and_kinematics():
     # Absent right hand must never produce fake (0, 0) wrist-trail coordinates
     assert all(pt is None for pt in kin["skeleton"]["right_wrist_trail"])
     assert out["latency"]["mediapipe"]["n_frames"] == 24
+
+
+def test_augment_perturbations():  # PRE-06 / ROB-01
+    from tsl.augment import coord_noise, hand_dropout, mirror
+    from tsl.features import clip_features
+
+    rng = np.random.default_rng(0)
+    F = 40
+    raw = dict(left_hand=rng.random((F, 21, 3)), right_hand=rng.random((F, 21, 3)),
+               pose=rng.random((F, 33, 4)), image_size=np.array([640, 480]))
+    raw["left_hand"][5:9] = np.nan                       # a real missed detection
+    X = clip_features(raw, 32)[None]
+
+    np.testing.assert_allclose(mirror(mirror(X)), X)    # mirroring twice is the identity
+    m = mirror(X)
+    np.testing.assert_allclose(m[..., 42:84], X[..., 0:42] * np.tile([-1.0, 1.0], 21))  # left -> right, x negated
+    np.testing.assert_allclose(m[..., 98], X[..., 99])
+
+    d = hand_dropout(X, 1.0, rng)                        # p = 1: both hands missing everywhere
+    assert not d[..., :84].any() and not d[..., 98:].any()
+    np.testing.assert_allclose(d[..., 84:98], X[..., 84:98])  # pose untouched
+    np.testing.assert_allclose(hand_dropout(X, 0.0, rng), X)
+
+    n = coord_noise(X, 0.05, rng)
+    missing = X[0, :, 98] == 0
+    assert missing.any() and not n[0, missing, :42].any()     # missing hands stay zero
+    assert np.abs(n - X).max() > 0
+
+
+def test_hand_dropout_dataset_changes_per_epoch():
+    from tsl.train import HandDropoutData
+
+    X = np.ones((10, 8, 100), dtype=np.float32)
+    y = np.arange(10)
+    ds = HandDropoutData(X, y, batch_size=4, p=0.5, seed=0)
+    assert len(ds) == 3 and ds[2][0].shape[0] == 2
+    first = ds.X_epoch.copy()
+    ds.on_epoch_end()
+    assert not np.array_equal(first, ds.X_epoch) and sorted(ds.y_epoch) == list(range(10))
+
+
+def test_eval_plan_120_trials():  # LIVE-01 / D-16
+    from collections import Counter
+    from tsl.realtime import eval_plan
+
+    labels = [f"s{i}" for i in range(21)]
+    blocks = [eval_plan(labels, 1, 9, b, seed=b) for b in (1, 2, 3, 4)]
+    assert all(len(p) == 30 and set(p) == set(labels) for p in blocks)
+    totals = Counter(w for p in blocks for w in p)
+    assert sum(totals.values()) == 120 and set(totals.values()) == {5, 6}
+    assert eval_plan(labels, 2) != eval_plan(labels, 2, seed=1) and len(eval_plan(labels, 2)) == 42
+
+
+def test_eval_plan_extras_only_matches_full_block():  # D-16: the missing extras are exactly those of the block
+    from collections import Counter
+    from tsl.realtime import eval_plan
+
+    labels = [f"s{i}" for i in range(21)]
+    for b in (1, 2, 3, 4):
+        full, only = Counter(eval_plan(labels, 1, 9, b, seed=b)), Counter(eval_plan(labels, 0, 9, b, seed=b))
+        assert sum(only.values()) == 9 and full - Counter(labels) == only

@@ -120,3 +120,32 @@ def test_http_handler_routes(tmp_path):
     assert code == 200
     code, res_txt = call("POST", "/api/record/stop", {"simulated_duration_s": 1.9})
     assert code == 200 and json.loads(res_txt)["status"] == "ok"
+
+
+def test_reference_clip_is_reencoded_for_browsers(tmp_path):
+    import cv2
+    import numpy as np
+    from tsl.server import browser_playable
+
+    src = tmp_path / "clip_color.mp4"
+    w = cv2.VideoWriter(str(src), cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 64))  # MPEG-4 Part 2, like AUTSL
+    for i in range(10):
+        w.write(np.full((64, 64, 3), i * 20, np.uint8))
+    w.release()
+    out = browser_playable(src, tmp_path / "cache")
+    assert out.exists() and out.parent.name == "cache"
+    cap = cv2.VideoCapture(str(out))
+    fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
+    assert "".join(chr((fourcc >> 8 * k) & 255) for k in range(4)).lower() in ("avc1", "h264")
+    assert browser_playable(src, tmp_path / "cache") == out          # cached, not re-encoded
+
+
+def test_final_block_refused_outside_frozen_live_pipeline(tmp_path):  # D-16 / D-18
+    import pytest
+
+    repo = _temp_repo(tmp_path)
+    eng = StudioEngine(repo_root=repo, config_path="configs/demo.yaml")   # no runs here -> sandbox mode
+    with pytest.raises(ValueError, match="Cannot start a final block.*sandbox"):
+        eng.start_eval_session(signer="jacques", condition="bright", reps=1, seed=1, extras=9, block=1)
+    ev = eng.start_eval_session(signer="dev", condition="dev", reps=1, seed=0)   # practice is still allowed
+    assert ev["total_trials"] == 21

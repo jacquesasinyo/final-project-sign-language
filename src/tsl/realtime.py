@@ -196,11 +196,31 @@ def live(cfg, model, labels, seq_len, flip_input):
         cv2.destroyAllWindows()
 
 
+EXTRAS_ORDER_SEED = 1234  # fixed rotation order of the extra trials, identical for every block (D-16)
+
+
+def eval_plan(labels, reps=1, extras=0, block=None, seed=0):
+    """Trial plan for one signer x condition block (LIVE-01, D-16): every sign `reps` times plus `extras` extra
+    trials. Extras rotate over blocks 1..4 through one fixed sign order, so over 4 blocks of 21 + 9 every sign
+    gets 5 or 6 trials (120 in total). The block's plan is then shuffled with `seed`."""
+    import random
+    plan = [w for w in labels for _ in range(reps)]
+    if extras:
+        if not block or block < 1:
+            raise ValueError("extra trials need --block (1..4)")
+        order = list(labels)
+        random.Random(EXTRAS_ORDER_SEED).shuffle(order)
+        ring = order * (block * extras // len(order) + 2)
+        plan += ring[(block - 1) * extras: block * extras]
+    random.Random(seed).shuffle(plan)
+    return plan
+
+
 TRIAL_FIELDS = ["trial", "target", "predicted", "correct", "confidence", "top3", "status", "latency_s",
                 "duration_s", "n_frames", "timestamp"]
 
 
-def live_eval(cfg, model, labels, seq_len, flip_input, run_dir, signer, condition, reps, seed):
+def live_eval(cfg, model, labels, seq_len, flip_input, run_dir, signer, condition, reps, seed, extras=0, block=None):
     """Logged webcam evaluation (spec LIVE-01..05): prompts each sign `reps` times in a seeded random order.
 
     Frames are streamed through `FrameExtractor` during recording (RT-01 / O3), so `latency_s` measures
@@ -210,20 +230,18 @@ def live_eval(cfg, model, labels, seq_len, flip_input, run_dir, signer, conditio
     with no hand detected counts as a failed trial.
     """
     import csv
-    import random
     from datetime import datetime
 
     from tsl.train import git_commit
 
     d = cfg["demo"]
-    plan = [w for w in labels for _ in range(reps)]
-    random.Random(seed).shuffle(plan)
+    plan = eval_plan(labels, reps, extras, block, seed)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     session = Path("outputs/live") / f"{stamp}_{signer}_{condition}"
     (session / "landmarks").mkdir(parents=True)
     (session / "meta.json").write_text(json.dumps(dict(
         timestamp=stamp, run=str(run_dir), signer=signer, condition=condition, reps=reps, seed=seed,
-        flip_input=flip_input, camera_index=d["camera_index"], min_seconds=d["min_seconds"],
+        extras=extras, block=block, flip_input=flip_input, camera_index=d["camera_index"], min_seconds=d["min_seconds"],
         max_seconds=d["max_seconds"], labels=labels, plan=plan, git_commit=git_commit()), indent=2, ensure_ascii=False))
     log = open(session / "trials.csv", "w", newline="", encoding="utf-8")
     writer = csv.DictWriter(log, fieldnames=TRIAL_FIELDS)
@@ -324,7 +342,9 @@ def main():
     ap.add_argument("--signer", help="--eval: who is signing (e.g. jacques)")
     ap.add_argument("--condition", help="--eval: recording condition (e.g. bright, dim)")
     ap.add_argument("--reps", type=int, default=1, help="--eval: repetitions per sign")
-    ap.add_argument("--seed", type=int, default=0, help="--eval: seed of the randomised sign order")
+    ap.add_argument("--seed", type=int, help="--eval: seed of the randomised sign order (default: --block or 0)")
+    ap.add_argument("--extras", type=int, default=0, help="--eval: extra trials per block (D-16: 9)")
+    ap.add_argument("--block", type=int, help="--eval: block 1..4 of the final session (D-16)")
     ap.add_argument("--flip-input", action=argparse.BooleanOptionalAction, default=None,
                     help="flip webcam frames before MediaPipe (default: demo.flip_input in the config, D-08)")
     args = ap.parse_args()
@@ -345,7 +365,9 @@ def main():
     if args.eval:
         if not (args.signer and args.condition):
             raise SystemExit("--eval needs --signer and --condition")
-        return live_eval(cfg, model, labels, seq_len, flip, args.run, args.signer, args.condition, args.reps, args.seed)
+        seed = args.seed if args.seed is not None else (args.block or 0)
+        return live_eval(cfg, model, labels, seq_len, flip, args.run, args.signer, args.condition, args.reps, seed,
+                         args.extras, args.block)
     live(cfg, model, labels, seq_len, flip)
 
 

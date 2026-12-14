@@ -9,6 +9,15 @@ interface EvaluateViewProps {
   onError: (msg: string | null) => void;
 }
 
+/** Final O4 blocks (docs/decisions.md D-16): 21 signs once + 9 rotated extras = 30 trials, seed = block. */
+const FINAL_BLOCKS = [
+  { block: 1, signer: "jacques", condition: "bright" },
+  { block: 2, signer: "jacques", condition: "dim" },
+  { block: 3, signer: "guney", condition: "bright" },
+  { block: 4, signer: "guney", condition: "dim" },
+];
+const FINAL_EXTRAS = 9;
+
 export function EvaluateView({
   state,
   onRefresh,
@@ -19,6 +28,10 @@ export function EvaluateView({
   const [condition, setCondition] = useState<string>("bright");
   const [reps, setReps] = useState<number>(2);
   const [seed, setSeed] = useState<number>(0);
+  // 0 = custom / practice; 1..4 = full final block (30 trials); 11..14 = only the 9 extras of block 1..4 (D-16)
+  const [block, setBlock] = useState<number>(0);
+  const extrasOnly = block > 10;
+  const finalBlock = FINAL_BLOCKS.find((b) => b.block === block % 10) ?? null;
   const [sessions, setSessions] = useState<SavedEvalSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("active");
 
@@ -38,7 +51,18 @@ export function EvaluateView({
   const handleStartSession = async () => {
     try {
       onError(null);
-      await api.startEval({ signer, condition, reps, seed });
+      await api.startEval(
+        finalBlock
+          ? {
+              signer: finalBlock.signer,
+              condition: finalBlock.condition,
+              reps: extrasOnly ? 0 : 1,
+              seed: finalBlock.block,
+              extras: FINAL_EXTRAS,
+              block: finalBlock.block,
+            }
+          : { signer, condition, reps, seed }
+      );
       setSelectedSessionId("active");
       await onRefresh();
       await loadSessions();
@@ -86,7 +110,9 @@ export function EvaluateView({
       .sort((a, b) => a.recall - b.recall || a.name.localeCompare(b.name, "tr"));
   }, [summary]);
 
-  const plannedCount = state.vocabulary.classes.length * reps;
+  const plannedCount = finalBlock
+    ? (extrasOnly ? 0 : state.vocabulary.classes.length) + FINAL_EXTRAS
+    : state.vocabulary.classes.length * reps;
 
   return (
     <div className="eval-layout">
@@ -104,11 +130,33 @@ export function EvaluateView({
           {!activeSession ? (
             <div className="eval-config-row">
               <label className="eval-field">
+                <span>Session</span>
+                <select
+                  className="ctrl-select"
+                  value={block}
+                  onChange={(e) => setBlock(Number(e.target.value))}
+                >
+                  <option value={0}>Custom / practice</option>
+                  {FINAL_BLOCKS.map((b) => (
+                    <option key={b.block} value={b.block}>
+                      Final block {b.block}: {b.signer} / {b.condition}
+                    </option>
+                  ))}
+                  {FINAL_BLOCKS.map((b) => (
+                    <option key={`x${b.block}`} value={10 + b.block}>
+                      Missing extras for block {b.block}: {b.signer} / {b.condition} ({FINAL_EXTRAS} trials)
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="eval-field">
                 <span>Signer</span>
                 <input
                   type="text"
                   className="ctrl-input"
-                  value={signer}
+                  disabled={!!finalBlock}
+                  value={finalBlock ? finalBlock.signer : signer}
                   onChange={(e) => setSigner(e.target.value)}
                   placeholder="e.g. guney or jacques"
                 />
@@ -118,7 +166,8 @@ export function EvaluateView({
                 <span>Condition</span>
                 <select
                   className="ctrl-select"
-                  value={condition}
+                  disabled={!!finalBlock}
+                  value={finalBlock ? finalBlock.condition : condition}
                   onChange={(e) => setCondition(e.target.value)}
                 >
                   <option value="bright">bright (Condition A)</option>
@@ -134,7 +183,8 @@ export function EvaluateView({
                   min={1}
                   max={10}
                   className="ctrl-input mono"
-                  value={reps}
+                  disabled={!!finalBlock}
+                  value={finalBlock ? (extrasOnly ? 0 : 1) : reps}
                   onChange={(e) => setReps(Math.max(1, Number(e.target.value) || 1))}
                   style={{ width: 78 }}
                 />
@@ -145,7 +195,8 @@ export function EvaluateView({
                 <input
                   type="number"
                   className="ctrl-input mono"
-                  value={seed}
+                  disabled={!!finalBlock}
+                  value={finalBlock ? finalBlock.block : seed}
                   onChange={(e) => setSeed(Number(e.target.value) || 0)}
                   style={{ width: 84 }}
                 />

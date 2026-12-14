@@ -43,7 +43,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ video_path: videoPath }),
     }),
-  startEval: (payload: { signer: string; condition: string; reps: number; seed: number }) =>
+  startEval: (payload: {
+    signer: string;
+    condition: string;
+    reps: number;
+    seed: number;
+    extras?: number;
+    block?: number | null;
+  }) =>
     requestJson<unknown>("/api/eval/start", { method: "POST", body: JSON.stringify(payload) }),
   stopEval: () => requestJson<unknown>("/api/eval/stop", { method: "POST", body: JSON.stringify({}) }),
   listEvalSessions: () => requestJson<{ sessions: SavedEvalSession[] }>("/api/eval/sessions"),

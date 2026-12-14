@@ -258,3 +258,153 @@ M1 = BiGRU + dropout + temporal attention pooling (MOD-02). Tuning budget (MOD-0
 - For reference, M0 seed 0 scored 0.9694 on validation. M1 vs M0 is decided only by the 3-seed protocol
   (MOD-08, EVAL-08), not by these single-seed numbers.
 - M0 keeps its previous-prototype settings (lr 1e-3, D-10). No M0 tuning runs were needed for the comparison.
+
+## D-15 O3 streaming verified and latency measured (2026-12-14)
+
+- **Streaming extractor** (teammate, commit d7c4460, merged to main): `FrameExtractor` runs MediaPipe per frame
+  during recording; `extract_frames` (offline cache) delegates to it, so live and offline share one path (PRE-07).
+- **RT-04 repeated after the refactor:** 5 demo validation clips (saat, sevmek, duvar, arkadas, pantolon) through
+  the live path with demo M1: identical features to the cache (max |diff| 0), same predictions.
+  Log: `outputs/rt04/rt04_after_streaming_m1.txt`.
+- **Latency (EVAL-07):** `scripts/latency_benchmark.py`, MacBook Air M1 8 GB, CPU only, 30 demo validation clips
+  replayed through the streaming path (3 warm-up clips), 200 forward repetitions.
+  Result: `outputs/latency/20261214-164838/latency.json`.
+  - post-stop delay (O3): M0 median 0.059 s / p95 0.065 s; M1 median 0.060 s / p95 0.071 s;
+  - MediaPipe per frame: median 47.4 ms for both, i.e. the live loop processes ~20 fps while recording (RT-08);
+  - forward per window: compiled call M0 2.1 ms, M1 3.3 ms; via `model.predict` (live path) ~49 ms each,
+    dominated by Keras' per-call overhead.
+- **Interpretation:** O3 met (median ≤ 0.5 s, p95 ≤ 1.0 s). M1 has 12% of M0's parameters but is not faster on
+  CPU (sequential GRU vs parallel convolutions); both are negligible next to MediaPipe.
+- The real webcam stop-to-prediction delay is logged per trial in the O4 sessions (`trials.csv`, `latency_s`).
+
+## D-16 O4 trial allocation and conditions (2026-12-14, decided by both team members before any final session)
+
+- **120 trials = 4 blocks of 30** (2 signers × 2 conditions). Each block: all 21 demo signs once + 9 extra trials.
+  The extras rotate over the blocks through one fixed, seeded sign order (`tsl.realtime.eval_plan`,
+  `EXTRAS_ORDER_SEED = 1234`), so every sign gets 5 or 6 trials in total (15 signs × 6 + 6 signs × 5). The order
+  within a block is shuffled with seed = block number. No sign is excluded.
+- **Blocks:** 1 = jacques / bright, 2 = jacques / dim, 3 = guney / bright, 4 = guney / dim.
+- **Conditions:** `bright` = room lights on, light from the front (window or lamp), plain wall behind;
+  `dim` = main light off or light from behind, ordinary cluttered room behind.
+- **Setup as actually used (team photos, not in Git):** both conditions were recorded at the same desk in a
+  university classroom, with the laptop camera facing a glass partition, so the background behind the signer is the
+  glass wall with the adjacent lit room beyond it (reflections, seats, ceiling lights). `bright` = all 4 ceiling light
+  panels on; `dim` = only 1 of the 4 panels on and the rest of the room dark, so much of the light comes from the lit
+  room behind the glass (partly backlit).
+- **Command (per block):**
+  `python -m tsl.realtime --config configs/demo.yaml --run <frozen demo run> --eval --signer <name> --condition <c> --reps 1 --extras 9 --block <k>`
+- Too-short recordings are re-prompted; no-hand recordings count as failed trials (reported separately, LIVE-04).
+- `docs/targets.md` (EVAL-10) written the same day, before any test evaluation or final webcam session.
+
+## D-17 O5 mitigation: hand-dropout augmentation (2026-12-14)
+
+- **Robustness suite** (ROB-01/03): `scripts/robustness.py` perturbs validation features with `tsl.augment`
+  (per-frame hand dropout 0–50%, coordinate noise 0.01–0.05 shoulder widths, mirroring), 3 seeds per random
+  setting. Results: `outputs/robustness/<run>_val.json`; logs `outputs/robustness_baseline.log`, `outputs/robustness_hd20.log`.
+- **Baseline findings:** noise has no meaningful effect; missing hands degrade gradually (≈ 0.93–0.94 accuracy at
+  30%, 0.85–0.89 at 50%); mirroring is the largest weakness (0.79–0.87 accuracy), consistent with the earlier live
+  left-hand failures. Mirroring stays off (PRE-06).
+- **Mitigation (ROB-02):** hand-dropout augmentation, p = 0.2 per hand and frame, fresh every epoch, training data
+  only (`python -m tsl.train ... --hand-dropout 0.2`). One value, no sweep; seed 0.
+- **Adoption rule, fixed before the runs:** adopt only if clean validation macro-F1 drops by ≤ 0.5 pp and accuracy at
+  20–30% missing hands improves.
+
+| Model | Base run | hd20 run | Clean val macro-F1 | Acc. @30% dropout | Acc. @50% | Decision |
+|---|---|---|---|---|---|---|
+| Benchmark M0 | `runs/20261001-181937_m0_full_s0` | `runs/20261214-170042_m0_full_s0_hd20` | 0.9694 → 0.9563 | 0.9440 → 0.9457 | 0.8830 → 0.9135 | not adopted |
+| Benchmark M1 | `runs/20261013-175826_m1_full_s0` | `runs/20261214-170330_m1_full_s0_hd20` | 0.9666 → 0.9556 | 0.9338 → 0.9542 | 0.8473 → 0.9423 | not adopted |
+| Demo M0 | `runs_demo/20261007-161859_m0_full_s0` | `runs_demo/20261214-170754_m0_full_s0_hd20` | 0.9668 → 0.9810 | 0.9324 → 0.9642 | 0.8576 → 0.9491 | adopted |
+| Demo M1 | `runs_demo/20261020-161508_m1_full_s0` | `runs_demo/20261214-171120_m1_full_s0_hd20` | 0.9569 → 0.9690 | 0.9212 → 0.9682 | 0.8878 → 0.9515 | adopted |
+
+- **Result:** the benchmark (O1/O2) keeps the original training (seeds 0–2 without augmentation); the demo system
+  (O4) uses hand-dropout. Single-seed differences of ~1 pp may partly be seed noise; this is stated in the report.
+- Mirroring got worse with augmentation on the benchmark (0.865 → 0.786 M0, 0.812 → 0.705 M1) and better on the
+  demo models; it is a measurement only.
+
+## D-18 Design freeze (2026-12-14)
+
+- **Frozen demo model (O4, EVAL-11), chosen by the team on validation:** `outputs/runs_demo/20261214-170754_m0_full_s0_hd20`
+  (M0 + hand-dropout 0.2, seed 0, validation macro-F1 0.9810; M1 + hand-dropout 0.9690). Latency is equal (D-15).
+- **Frozen benchmark configurations (O1/O2):** M0 (D-10) and M1 (D-14), no augmentation (D-17), seeds 0, 1, 2.
+- **Live settings:** `demo.flip_input: true`, min 1.5 s, max 3.0 s, no confidence threshold (RT-03 not used),
+  mirroring off.
+- From here on: no changes to models, features or settings. The AUTSL test split is evaluated once per frozen
+  configuration, and the final webcam session (D-16) is recorded once with the frozen demo model.
+- The webcam-development session (LIVE-02) was skipped (spec §14 cut order); mitigations were chosen on validation only.
+
+## D-19 One-time AUTSL test evaluation (2026-12-14, after the freeze D-18)
+
+`scripts/evaluate_test.py` (refuses to re-evaluate a run). Per run: `outputs/test/<run>.json`; summaries
+`outputs/test/summary_benchmark.json`, `outputs/test/summary_demo.json`; logs `outputs/test_benchmark.log`, `outputs/test_demo.log`.
+
+| Model | Runs (seeds 0, 1, 2) | Test macro-F1 per seed | Mean ± std (ddof 1) | Accuracy mean ± std | Params |
+|---|---|---|---|---|---|
+| M0 | `20261001-181937`, `20261214-171527`, `20261214-172230` | 0.9328 / 0.8850 / 0.9011 | 0.9063 ± 0.0243 | 0.9104 ± 0.0225 | 561,236 |
+| M1 | `20261013-175826`, `20261214-171809`, `20261214-172626` | 0.9301 / 0.9198 / 0.9205 | 0.9234 ± 0.0058 | 0.9254 ± 0.0052 | 66,453 |
+
+- **O1:** mean test macro-F1 ≥ 0.90 for both (official target met; internal 0.93 not met). n = 335 test clips.
+- **O2 (EVAL-08):** M1 has 12% of M0's parameters and is within 2 pp (its mean is 1.7 pp higher). The seed ranges
+  overlap (M0 seed 0 is the best single run), so the statement is "comparable performance", with M1 much more stable
+  across seeds. No significance test was run.
+- Validation → test drop of ~4–6 pp for both models (different, unseen signers).
+- **EVAL-09 missing hands:** mean fraction of frames with no hand, correct vs wrong test clips: 0.033–0.035 vs
+  0.034–0.051. Missing hands explain few test errors.
+- **Frozen demo model** (`runs_demo/20261214-170754_m0_full_s0_hd20`, 21 classes, n = 349): test accuracy 0.9713,
+  macro-F1 0.9709. This is the offline side of the offline-to-live gap (EVAL-11).
+- **Robustness on test, once (ROB-01):** `outputs/robustness/<run>_test.json`, log `outputs/robustness_test.log`.
+
+| Model | Clean acc | @30% missing hands | @50% | Noise 0.05 | Mirrored |
+|---|---|---|---|---|---|
+| Benchmark M0 base / hd20 | 0.9343 / 0.9015 | 0.9254 / 0.9055 | 0.8786 / 0.8846 | 0.9323 / 0.9025 | 0.8119 / 0.7493 |
+| Benchmark M1 base / hd20 | 0.9313 / 0.9104 | 0.8896 / 0.9114 | 0.7891 / 0.8746 | 0.9274 / 0.9124 | 0.7522 / 0.6985 |
+| Demo M0 base / hd20 (frozen) | 0.9484 / 0.9713 | 0.9150 / 0.9647 | 0.8281 / 0.9484 | 0.9494 / 0.9733 | 0.8080 / 0.8481 |
+
+  The test split confirms the validation-based decision (D-17): hand-dropout flattens the missing-hand curve
+  everywhere; on the benchmark it costs 2–3 pp clean accuracy, on the demo vocabulary it improves clean accuracy.
+- **Studio route (added 2026-12-14):** the blocks may instead be recorded in TİD Studio (`python -m tsl.server --run <frozen run>`,
+  Evaluate → Session "Final block k"). It writes the same `outputs/live/<session>/` files (trials.csv, landmarks, meta.json
+  with block/extras) through the same per-frame extractor and features. The server refuses a final block unless it runs
+  in live mode with the frozen run (`frozen_run` in `configs/demo.yaml`), the OpenCV camera and Flip Input ON.
+  Its logged `latency_s` also includes the Studio's diagnostics computation, so it is a slightly conservative O3 figure.
+
+## D-20 O4 final controlled webcam evaluation: result and deviations (2026-12-14)
+
+Frozen demo model `runs_demo/20261214-170754_m0_full_s0_hd20` (D-18), TİD Studio, live mode, OpenCV camera 1 (1280×720),
+Flip Input ON, MacBook Air M1, CPU only. Report: `outputs/live/report_final_120.json`
+(`python scripts/live_report.py <8 sessions> --out outputs/live/report_final_120`).
+
+| Block | Signer / condition | First sitting (21 trials) | Second sitting (9 trials) |
+|---|---|---|---|
+| 1 | jacques / bright | `20261214-190205_jacques_bright` | `20261214-194345_jacques_bright` |
+| 2 | jacques / dim | `20261214-191138_jacques_dim` | `20261214-194103_jacques_dim` |
+| 3 | guney / bright | `20261214-175212_guney_bright` | `20261214-193218_guney_bright` |
+| 4 | guney / dim | `20261214-184749_guney_dim` | `20261214-193732_guney_dim` |
+
+- **Result (LIVE-04, "controlled real-time webcam evaluation: two non-validated signers, reference machine"):**
+  top-1 **0.617 (74/120, exact 95% CI 0.52–0.70)**, macro-F1 0.576; 0 no-hand / failed trials. Official target 75% not
+  met. By signer: guney 0.63, jacques 0.60. By condition: bright 0.65, dim 0.58. First sitting 52/84 (0.619), second
+  22/36 (0.611).
+- **Live latency (O3 on the real camera):** stop → prediction median 0.14 s, p95 0.30 s (includes the Studio's
+  diagnostics; D-16 note). O3 holds live.
+- **Offline-to-live gap (EVAL-11):** AUTSL test accuracy of the same model 0.971 (D-19) vs live 0.617: **35 pp**.
+  Per class: sevmek 1.00 → 0.00, yok 1.00 → 0.00, maşallah 0.94 → 0.17, olmaz 0.88 → 0.20, türkiye 1.00 → 0.33;
+  duvar, ocak, pantolon, pencere, teşekkür, yatak 1.00 live. Main live confusions: maşallah → saat (5), olmaz → ocak (4),
+  yok → bayram (3), türkiye → yatak (3), sevmek → arkadaş (3).
+- **Deviations from D-16 (disclosed in the report):**
+  1. All sessions were started as "Custom" sessions (reps 1, seed = block number), not "Final block", so the first
+     sitting had 21 trials per block (84). The missing 36 were recorded in a second sitting the same evening, same
+     setup, again as Custom sessions stopped after 9 trials: the extras are the **first 9 signs of each block's seeded
+     order** (not the D-16 rotation). Still 30 trials per signer × condition and 120 in total, with signs selected by
+     the seeded order, not by hand; per-sign trials are 4–7 instead of 5–6.
+  2. Three aborted starts with the old default settings (reps 2, seed 0) are excluded: `20261214-174802_guney_bright`
+     (2 trials), `20261214-175009_guney_bright` (3), `20261214-184046_guney_dim` (1).
+- **Failure analysis (diagnostic only; the reported result is the frozen model's):**
+  - Logging verified: re-scoring the saved landmarks reproduces all logged predictions.
+  - Not a model problem: all four demo models score 0.56–0.62 on the first 84 recordings (M0/M1, with/without hand-dropout).
+  - Recording differs from AUTSL: every recording ran to the 3.0 s auto-stop (AUTSL median 2.0 s); hands detected in
+    ~50% of frames (AUTSL 86–90%), only ~52% in the first third; a wrist below the image in 38% of frames (camera
+    framing closer than AUTSL's waist-up view); Studio processed ~14 fps. Trimming to the hand-visible span did not
+    change accuracy (0.619), and correct vs wrong trials had similar hand presence (0.70 vs 0.67).
+  - The same signs fail for both signers and both conditions (sevmek, yok, maşallah, olmaz), which points to
+    differences in sign execution vs the AUTSL signers (spec §14 risk "team signers' execution not validated") plus
+    the camera domain shift, rather than lighting.
