@@ -261,7 +261,7 @@ M1 = BiGRU + dropout + temporal attention pooling (MOD-02). Tuning budget (MOD-0
 
 ## D-15 O3 streaming verified and latency measured (2026-12-14)
 
-- **Streaming extractor** (teammate, commit d7c4460, merged to main): `FrameExtractor` runs MediaPipe per frame
+- **Streaming extractor** (teammate, commit 65bb3e3, merged to main): `FrameExtractor` runs MediaPipe per frame
   during recording; `extract_frames` (offline cache) delegates to it, so live and offline share one path (PRE-07).
 - **RT-04 repeated after the refactor:** 5 demo validation clips (saat, sevmek, duvar, arkadas, pantolon) through
   the live path with demo M1: identical features to the cache (max |diff| 0), same predictions.
@@ -408,3 +408,18 @@ Flip Input ON, MacBook Air M1, CPU only. Report: `outputs/live/report_final_120.
   - The same signs fail for both signers and both conditions (sevmek, yok, maşallah, olmaz), which points to
     differences in sign execution vs the AUTSL signers (spec §14 risk "team signers' execution not validated") plus
     the camera domain shift, rather than lighting.
+
+## D-21 Git history rewritten: commit IDs changed (2026-12-17)
+
+- **What:** the co-author lines were removed from the commit messages at the student's request, so all commit IDs
+  changed. Files, authors and dates of every commit are identical.
+- **Effect:** results in `outputs/` created before this date record the old IDs in `git_commit`. Use this table:
+
+| Old ID | New ID | Commit |
+|---|---|---|
+| `ede87c9` | `5b635ce` | Phase 1-2: AUTSL pipeline, landmark cache, M0 CNN-LSTM baseline, push-to-record demo |
+| `e103b27` | `e2a0918` | Spec v0.3, demo vocabulary and logged live evaluation |
+| `88b5745` | `6498d23` | M1: BiGRU + attention model, tuning runs, frozen config (D-14) |
+| `00d02ae` | `20ebb6b` | Demo M1 run, M1 demo loading fix, handover notes |
+| `d7c4460` | `65bb3e3` | Add localhost TID Studio UI, O3 streaming extractor, temporal diagnostics, and desktop launcher |
+| `97dcc52` | `fa809e5` | O3-O5 evaluation, design freeze, test split, webcam evaluation, verification docs |

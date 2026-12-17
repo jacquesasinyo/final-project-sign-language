@@ -2,7 +2,7 @@
 
 ## Done (all numbers from files in `outputs/`; details in `docs/decisions.md`)
 - Phases 1–2: AUTSL pipeline, landmark cache, M0, demo vocabulary (D-12/D-13), M1 frozen (D-14).
-- TİD Studio UI + streaming extractor (teammate, d7c4460) merged to main.
+- TİD Studio UI + streaming extractor (teammate, 65bb3e3) merged to main.
 - **O3 (D-15):** streaming verified (RT-04 repeated, identical features); post-stop delay median 0.06 s / p95 0.07 s
   (benchmark), live median 0.14 s / p95 0.30 s (D-20). Met.
 - **O5 (D-17, D-19):** `scripts/robustness.py` (missing hands, noise, mirroring); mitigation = hand-dropout
